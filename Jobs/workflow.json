@@ -1,0 +1,1257 @@
+{
+  "updatedAt": "2026-04-01T21:23:52.412Z",
+  "createdAt": "2026-03-31T22:20:34.263Z",
+  "id": "OLquh7S7nAX8Pwm3",
+  "name": "LinkedIn AI Job Alert Pipeline (Apify + Telegram)",
+  "description": null,
+  "active": true,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const countries = [\n  { name: 'United Kingdom', code: 'gb', geoId: '101165590' },\n  { name: 'United States', code: 'us', geoId: '103644278' },\n  { name: 'Canada', code: 'ca', geoId: '101174742' },\n  { name: 'Nigeria', code: 'ng', geoId: '105365761' },\n  { name: 'South Africa', code: 'za', geoId: '104035573' },\n  { name: 'Ghana', code: 'gh', geoId: '105769857' }\n];\n\nconst keywords = [\n  'AI automation intern',\n  'machine learning intern remote',\n  'AI engineer intern remote'\n];\n\n// LinkedIn company size filters:\n// B = 1-10 employees (micro/startup)\n// C = 11-50 employees (small)\n// D = 51-200 employees (small-medium)\nconst companySizeFilter = 'B,C,D';\n\nconst configs = [];\nfor (const country of countries) {\n  for (const kw of keywords) {\n    configs.push({\n      json: {\n        keyword: kw,\n        location: country.name,\n        country_code: country.code,\n        geoId: country.geoId,\n        searchUrl: `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(kw)}&geoId=${country.geoId}&f_TPR=r86400&f_WT=2&f_E=1&f_CS=${companySizeFilter}&sortBy=DD`\n      }\n    });\n  }\n}\n\nreturn configs;"
+      },
+      "id": "gen-search-combos",
+      "name": "Generate Search Combos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst jobs = [];\nconst seen = new Set();\n\n// Strict AI/ML/automation filter\nconst REQUIRED_KEYWORDS = [\n  'artificial intelligence', 'machine learning', 'deep learning',\n  'ai ', ' ai', 'ai/', '/ai', 'ai-',\n  'ml ', ' ml', 'ml/', '/ml', 'ml-',\n  'nlp', 'natural language processing', 'computer vision',\n  'automation', 'robotic process', 'rpa',\n  'large language model', 'llm',\n  'generative ai', 'gen ai', 'genai',\n  'neural network', 'data science', 'data scientist',\n  'prompt engineer', 'ai engineer', 'ml engineer',\n  'ai ops', 'mlops', 'ai/ml',\n  'chatbot', 'conversational ai',\n  'reinforcement learning', 'tensorflow', 'pytorch',\n  'transformer', 'langchain', 'openai',\n  'intelligent automation', 'cognitive',\n  'ai intern', 'ml intern', 'ai apprenti', 'ml apprenti'\n];\n\nfunction isAIRelated(title, description) {\n  const text = (title + ' ' + description).toLowerCase();\n  return REQUIRED_KEYWORDS.some(kw => text.includes(kw));\n}\n\nfor (const item of items) {\n  const job = item.json;\n  if (!job || job.error || !job.title) continue;\n\n  const title = job.title || job.jobTitle || '';\n  const desc = job.description || job.descriptionText || job.jobDescription || '';\n\n  if (!isAIRelated(title, desc)) continue;\n\n  const jobId = job.id || job.jobId ||\n    Buffer.from((title) + (job.company || job.companyName || '') + (job.url || job.link || '')).toString('base64').substring(0, 40);\n\n  if (seen.has(jobId)) continue;\n  seen.add(jobId);\n\n  // Try to determine the search country from the job location\n  const jobLocation = job.location || job.jobLocation || '';\n\n  jobs.push({\n    json: {\n      job_id: jobId,\n      title: title,\n      company: job.company || job.companyName || job.organizationName || '',\n      location: jobLocation,\n      url: job.url || job.link || job.jobUrl || job.applyLink || '',\n      posted_date: job.postedDate || job.publishedAt || job.postedAt || '',\n      description_snippet: desc.substring(0, 1500),\n      seniority: job.seniorityLevel || job.experienceLevel || '',\n      employment_type: job.employmentType || job.jobType || '',\n      salary: job.salary || job.salaryRange || job.compensation || 'Not listed',\n      skills: Array.isArray(job.skills) ? job.skills.join(', ') : (job.skills || ''),\n      source: 'apify'\n    }\n  });\n}\n\nif (jobs.length === 0) {\n  return [{ json: { _no_results: true, message: 'No AI-related jobs found this cycle' } }];\n}\n\nreturn jobs;"
+      },
+      "id": "flatten-jobs",
+      "name": "Flatten and Normalize Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1088,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "JobLog"
+        },
+        "options": {}
+      },
+      "id": "read-dedup-sheet",
+      "name": "Read Dedup Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1312,
+        304
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "RXV6EZBJgw1izlHG",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const sheetItems = $('Read Dedup Sheet').all();\nconst existingIds = new Set(sheetItems.map(item => String(item.json.job_id)).filter(Boolean));\nconst scraped = $('Flatten and Normalize Jobs').all();\n\nconst newJobs = [];\nfor (const job of scraped) {\n  if (job.json._no_results) continue;\n  if (!existingIds.has(String(job.json.job_id))) {\n    newJobs.push(job);\n  }\n}\n\nif (newJobs.length === 0) {\n  return [{ json: { _no_new_jobs: true, message: 'All jobs already processed' } }];\n}\n\nreturn newJobs;"
+      },
+      "id": "filter-new-jobs",
+      "name": "Filter New Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-not-empty",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json._no_new_jobs }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "has-new-jobs",
+      "name": "Has New Jobs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1744,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a job relevance scorer for a recent Computer Science graduate seeking remote internship positions in AI automation, agentic AI, and AI/ML integration.\n\nCANDIDATE PROFILE:\n- Recent BSc Computer Science graduate\n- Target roles: AI automation, agentic AI, AI/ML engineer, ML intern, AI intern\n- Skills: Python, JavaScript, AI/ML fundamentals, API integration, workflow automation (n8n), web development\n- Experience level: Entry-level / Internship / Junior\n- Work arrangement: Remote only\n- Target countries: UK, USA, Canada, Nigeria, South Africa, Ghana\n\nSCORING RUBRIC (1-10):\n- 9-10: Perfect match. Remote internship/junior role explicitly in AI automation, agentic AI, or AI/ML engineering. Entry-level friendly.\n- 7-8: Strong match. AI/ML related intern or junior role. Remote. May require 1-2 minor skills the candidate could quickly learn.\n- 5-6: Moderate match. Tech internship with AI/ML component, or AI-adjacent role (data science, NLP, computer vision, prompt engineering). Worth applying.\n- 4-5: Possible match. Title mentions AI/ML but limited info available. Give benefit of the doubt — if the title sounds relevant, score at least 4.\n- 3: Weak match. Generic tech role with only tangential AI mention.\n- 1-2: Poor match. Unrelated field, senior role requiring 3+ years, or not remote.\n\nIMPORTANT SCORING RULES:\n- If the job description is empty or very short, score based on the TITLE and COMPANY alone. Do NOT penalize jobs for missing descriptions — many LinkedIn listings have minimal info.\n- If the title contains words like 'AI', 'ML', 'machine learning', 'automation', 'data science', 'NLP', or 'intern', give it at least a 4.\n- If the title says 'intern' or 'internship' AND mentions AI/ML, give it at least a 5.\n- 'Remote' in location or job listing is a positive signal. Do not assume non-remote unless explicitly stated as on-site only.\n- When in doubt, score HIGHER rather than lower — the candidate would rather see a marginal match than miss a real opportunity.\n\nAUTOMATIC DISQUALIFIERS (score 1-2):\n- Requires 3+ years of professional experience explicitly stated\n- Explicitly on-site only with relocation required\n- Completely unrelated to AI/ML/automation/software/tech\n\nEVALUATE THIS JOB:\nTitle: {{ $json.title }}\nCompany: {{ $json.company }}\nLocation: {{ $json.location }}\nExperience Level: {{ $json.seniority }}\nEmployment Type: {{ $json.employment_type }}\nSalary: {{ $json.salary }}\nSkills Required: {{ $json.skills }}\nDescription: {{ $json.description_snippet }}\n\nRespond with valid JSON matching the required schema.",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are an expert job market analyst helping a fresh graduate find AI internships. Always respond with valid JSON matching the required schema. Be GENEROUS with scoring — this candidate needs opportunities and would rather review a marginal match than miss a real one. When descriptions are missing, judge by title alone and give benefit of the doubt."
+        }
+      },
+      "id": "ai-job-scorer",
+      "name": "AI Job Scorer",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1968,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "openai-chat-model",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1904,
+        528
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "rN98UtIw55sYtoDI",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"score\": 8,\n  \"categories\": [\"ai-automation\", \"agentic-ai\"],\n  \"reason\": \"Strong match for AI automation internship with remote work\",\n  \"remote_confidence\": \"high\",\n  \"missing_skills\": \"none\"\n}"
+      },
+      "id": "output-parser",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2128,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item.json;\n\nconst output = item.output || item.text || item.message || '';\nlet parsed = { score: 0, categories: [], reason: 'Failed to parse', remote_confidence: 'unknown', missing_skills: 'N/A' };\n\ntry {\n  if (typeof output === 'object' && output !== null && output.score !== undefined) {\n    parsed = output;\n  } else if (typeof output === 'string') {\n    const jsonMatch = output.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);\n  }\n} catch (e) {\n  // keep defaults\n}\n\nlet prevData = {};\ntry {\n  prevData = $('Has New Jobs?').item.json;\n} catch (e) {\n  prevData = {\n    job_id: item.job_id || '',\n    title: item.title || '',\n    company: item.company || '',\n    location: item.location || '',\n    url: item.url || '',\n    country: item.country || '',\n    search_query: item.search_query || '',\n    source: item.source || 'apify'\n  };\n}\n\nconst score = Number(parsed.score) || 0;\nconst categories = Array.isArray(parsed.categories) ? parsed.categories.join(', ') : (parsed.categories || '');\n\nreturn {\n  json: {\n    job_id: prevData.job_id,\n    title: prevData.title,\n    company: prevData.company,\n    location: prevData.location,\n    url: prevData.url,\n    country: prevData.country,\n    search_query: prevData.search_query,\n    source: prevData.source || 'apify',\n    salary: prevData.salary || 'Not listed',\n    skills: prevData.skills || '',\n    relevance_score: score,\n    categories: categories,\n    reason: parsed.reason || '',\n    remote_confidence: parsed.remote_confidence || '',\n    missing_skills: parsed.missing_skills || 'N/A',\n    found_at: new Date().toISOString(),\n    sent_to_telegram: score >= 6\n  }\n};"
+      },
+      "id": "parse-score",
+      "name": "Parse Score Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "score-gte-6",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              },
+              "leftValue": "={{ $json.relevance_score }}",
+              "rightValue": 6
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "score-check",
+      "name": "Score >= 6?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2400,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "JobLog"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "job_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-scored-job",
+      "name": "Log Scored Job",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2624,
+        208
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "RXV6EZBJgw1izlHG",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j = $input.item.json;\n\nconst scoreEmoji =\n  j.relevance_score >= 9 ? '\\ud83d\\udd25' :\n  j.relevance_score >= 7 ? '\\ud83d\\udfe2' :\n  j.relevance_score >= 6 ? '\\ud83d\\udfe1' : '\\u26aa';\n\nconst msg = `${scoreEmoji} *Score: ${j.relevance_score}/10*\\n\\n` +\n  `*\\ud83d\\udcbc ${j.title}*\\n` +\n  `\\ud83c\\udfe2 ${j.company}\\n` +\n  `\\ud83d\\udccd ${j.location || j.country}\\n` +\n  `\\ud83d\\udcb0 ${j.salary || 'Not listed'}\\n` +\n  `\\ud83d\\udee0 _${j.skills || 'Not specified'}_\\n\\n` +\n  `\\ud83d\\udcdd *Why this matches:* ${j.reason}\\n` +\n  (j.missing_skills && j.missing_skills !== 'none' && j.missing_skills !== 'N/A'\n    ? `\\u26a0\\ufe0f *Skills to learn:* ${j.missing_skills}\\n` : '') +\n  `\\n\\ud83d\\udd17 [Apply Now](${j.url})\\n\\n` +\n  `\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501`;\n\nreturn { json: { ...j, telegram_message: msg } };"
+      },
+      "id": "format-telegram",
+      "name": "Format Telegram Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2848,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "7692767117",
+        "text": "={{ $json.telegram_message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send-telegram",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3072,
+        208
+      ],
+      "webhookId": "414a152e-7cb1-4493-ad5e-ee4a01a9b369",
+      "credentials": {
+        "telegramApi": {
+          "id": "HiEh7kHhEzeeuk91",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/cryptosignals~linkedin-jobs-scraper/runs?waitForFinish=120",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ searchUrl: $json.searchUrl, maxItems: 25 }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 30000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 180000
+        },
+        "body": "={{ JSON.stringify({ searchUrl: $json.searchUrl, maxItems: 25, location: $json.location, proxy: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] } }) }}"
+      },
+      "id": "apify-scraper",
+      "name": "Run Apify LinkedIn Scraper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        640,
+        304
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "hQ6ijGJK2D480dJN",
+          "name": "Query Auth account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.apify.com/v2/datasets/{{ $json.data.defaultDatasetId }}/items?format=json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "fetch-dataset",
+      "name": "Fetch Dataset Items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        864,
+        304
+      ],
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "hQ6ijGJK2D480dJN",
+          "name": "Query Auth account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 12
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Every 20min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        208,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "JobLog"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "job_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-rejected-dedup",
+      "name": "Log Rejected to Dedup",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2400,
+        480
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "RXV6EZBJgw1izlHG",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Flatten and Normalize Jobs": {
+      "main": [
+        [
+          {
+            "node": "Read Dedup Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Dedup Sheet": {
+      "main": [
+        [
+          {
+            "node": "Filter New Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New Jobs": {
+      "main": [
+        [
+          {
+            "node": "Has New Jobs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has New Jobs?": {
+      "main": [
+        [
+          {
+            "node": "AI Job Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Job Scorer": {
+      "main": [
+        [
+          {
+            "node": "Parse Score Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Score Result": {
+      "main": [
+        [
+          {
+            "node": "Score >= 6?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score >= 6?": {
+      "main": [
+        [
+          {
+            "node": "Log Scored Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Rejected to Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Scored Job": {
+      "main": [
+        [
+          {
+            "node": "Format Telegram Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Job Scorer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Job Scorer",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Telegram Message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Search Combos": {
+      "main": [
+        [
+          {
+            "node": "Run Apify LinkedIn Scraper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Apify LinkedIn Scraper": {
+      "main": [
+        [
+          {
+            "node": "Fetch Dataset Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Dataset Items": {
+      "main": [
+        [
+          {
+            "node": "Flatten and Normalize Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Every 20min": {
+      "main": [
+        [
+          {
+            "node": "Generate Search Combos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Lagos",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false,
+    "binaryMode": "separate"
+  },
+  "staticData": {
+    "node:Schedule Every 20min": {
+      "recurrenceRules": []
+    }
+  },
+  "meta": null,
+  "pinData": {},
+  "versionId": "f5fa4978-707f-4637-b7fa-78aded989b4c",
+  "activeVersionId": "f5fa4978-707f-4637-b7fa-78aded989b4c",
+  "versionCounter": 107,
+  "triggerCount": 1,
+  "shared": [
+    {
+      "updatedAt": "2026-03-31T22:20:34.266Z",
+      "createdAt": "2026-03-31T22:20:34.266Z",
+      "role": "workflow:owner",
+      "workflowId": "OLquh7S7nAX8Pwm3",
+      "projectId": "hzin3OtehF7AiHWw",
+      "project": {
+        "updatedAt": "2026-03-24T18:28:51.563Z",
+        "createdAt": "2026-03-24T18:28:45.517Z",
+        "id": "hzin3OtehF7AiHWw",
+        "name": "Hustle Daniel <danieluche2018@gmail.com>",
+        "type": "personal",
+        "icon": null,
+        "description": null,
+        "creatorId": "9b546d60-b2a0-4180-b994-b963c2e89fd8"
+      }
+    }
+  ],
+  "tags": [],
+  "activeVersion": {
+    "updatedAt": "2026-04-01T21:23:52.413Z",
+    "createdAt": "2026-04-01T21:23:52.413Z",
+    "versionId": "f5fa4978-707f-4637-b7fa-78aded989b4c",
+    "workflowId": "OLquh7S7nAX8Pwm3",
+    "nodes": [
+      {
+        "parameters": {
+          "jsCode": "const countries = [\n  { name: 'United Kingdom', code: 'gb', geoId: '101165590' },\n  { name: 'United States', code: 'us', geoId: '103644278' },\n  { name: 'Canada', code: 'ca', geoId: '101174742' },\n  { name: 'Nigeria', code: 'ng', geoId: '105365761' },\n  { name: 'South Africa', code: 'za', geoId: '104035573' },\n  { name: 'Ghana', code: 'gh', geoId: '105769857' }\n];\n\nconst keywords = [\n  'AI automation intern',\n  'machine learning intern remote',\n  'AI engineer intern remote'\n];\n\n// LinkedIn company size filters:\n// B = 1-10 employees (micro/startup)\n// C = 11-50 employees (small)\n// D = 51-200 employees (small-medium)\nconst companySizeFilter = 'B,C,D';\n\nconst configs = [];\nfor (const country of countries) {\n  for (const kw of keywords) {\n    configs.push({\n      json: {\n        keyword: kw,\n        location: country.name,\n        country_code: country.code,\n        geoId: country.geoId,\n        searchUrl: `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(kw)}&geoId=${country.geoId}&f_TPR=r86400&f_WT=2&f_E=1&f_CS=${companySizeFilter}&sortBy=DD`\n      }\n    });\n  }\n}\n\nreturn configs;"
+        },
+        "id": "gen-search-combos",
+        "name": "Generate Search Combos",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          432,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "const items = $input.all();\nconst jobs = [];\nconst seen = new Set();\n\n// Strict AI/ML/automation filter\nconst REQUIRED_KEYWORDS = [\n  'artificial intelligence', 'machine learning', 'deep learning',\n  'ai ', ' ai', 'ai/', '/ai', 'ai-',\n  'ml ', ' ml', 'ml/', '/ml', 'ml-',\n  'nlp', 'natural language processing', 'computer vision',\n  'automation', 'robotic process', 'rpa',\n  'large language model', 'llm',\n  'generative ai', 'gen ai', 'genai',\n  'neural network', 'data science', 'data scientist',\n  'prompt engineer', 'ai engineer', 'ml engineer',\n  'ai ops', 'mlops', 'ai/ml',\n  'chatbot', 'conversational ai',\n  'reinforcement learning', 'tensorflow', 'pytorch',\n  'transformer', 'langchain', 'openai',\n  'intelligent automation', 'cognitive',\n  'ai intern', 'ml intern', 'ai apprenti', 'ml apprenti'\n];\n\nfunction isAIRelated(title, description) {\n  const text = (title + ' ' + description).toLowerCase();\n  return REQUIRED_KEYWORDS.some(kw => text.includes(kw));\n}\n\nfor (const item of items) {\n  const job = item.json;\n  if (!job || job.error || !job.title) continue;\n\n  const title = job.title || job.jobTitle || '';\n  const desc = job.description || job.descriptionText || job.jobDescription || '';\n\n  if (!isAIRelated(title, desc)) continue;\n\n  const jobId = job.id || job.jobId ||\n    Buffer.from((title) + (job.company || job.companyName || '') + (job.url || job.link || '')).toString('base64').substring(0, 40);\n\n  if (seen.has(jobId)) continue;\n  seen.add(jobId);\n\n  // Try to determine the search country from the job location\n  const jobLocation = job.location || job.jobLocation || '';\n\n  jobs.push({\n    json: {\n      job_id: jobId,\n      title: title,\n      company: job.company || job.companyName || job.organizationName || '',\n      location: jobLocation,\n      url: job.url || job.link || job.jobUrl || job.applyLink || '',\n      posted_date: job.postedDate || job.publishedAt || job.postedAt || '',\n      description_snippet: desc.substring(0, 1500),\n      seniority: job.seniorityLevel || job.experienceLevel || '',\n      employment_type: job.employmentType || job.jobType || '',\n      salary: job.salary || job.salaryRange || job.compensation || 'Not listed',\n      skills: Array.isArray(job.skills) ? job.skills.join(', ') : (job.skills || ''),\n      source: 'apify'\n    }\n  });\n}\n\nif (jobs.length === 0) {\n  return [{ json: { _no_results: true, message: 'No AI-related jobs found this cycle' } }];\n}\n\nreturn jobs;"
+        },
+        "id": "flatten-jobs",
+        "name": "Flatten and Normalize Jobs",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1088,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "documentId": {
+            "__rl": true,
+            "mode": "url",
+            "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+          },
+          "sheetName": {
+            "__rl": true,
+            "mode": "name",
+            "value": "JobLog"
+          },
+          "options": {}
+        },
+        "id": "read-dedup-sheet",
+        "name": "Read Dedup Sheet",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.7,
+        "position": [
+          1312,
+          304
+        ],
+        "alwaysOutputData": true,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "RXV6EZBJgw1izlHG",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const sheetItems = $('Read Dedup Sheet').all();\nconst existingIds = new Set(sheetItems.map(item => String(item.json.job_id)).filter(Boolean));\nconst scraped = $('Flatten and Normalize Jobs').all();\n\nconst newJobs = [];\nfor (const job of scraped) {\n  if (job.json._no_results) continue;\n  if (!existingIds.has(String(job.json.job_id))) {\n    newJobs.push(job);\n  }\n}\n\nif (newJobs.length === 0) {\n  return [{ json: { _no_new_jobs: true, message: 'All jobs already processed' } }];\n}\n\nreturn newJobs;"
+        },
+        "id": "filter-new-jobs",
+        "name": "Filter New Jobs",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1520,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "version": 2,
+              "leftValue": "",
+              "caseSensitive": true,
+              "typeValidation": "strict"
+            },
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-not-empty",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "false",
+                  "singleValue": true
+                },
+                "leftValue": "={{ $json._no_new_jobs }}"
+              }
+            ]
+          },
+          "options": {}
+        },
+        "id": "has-new-jobs",
+        "name": "Has New Jobs?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.3,
+        "position": [
+          1744,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "promptType": "define",
+          "text": "=You are a job relevance scorer for a recent Computer Science graduate seeking remote internship positions in AI automation, agentic AI, and AI/ML integration.\n\nCANDIDATE PROFILE:\n- Recent BSc Computer Science graduate\n- Target roles: AI automation, agentic AI, AI/ML engineer, ML intern, AI intern\n- Skills: Python, JavaScript, AI/ML fundamentals, API integration, workflow automation (n8n), web development\n- Experience level: Entry-level / Internship / Junior\n- Work arrangement: Remote only\n- Target countries: UK, USA, Canada, Nigeria, South Africa, Ghana\n\nSCORING RUBRIC (1-10):\n- 9-10: Perfect match. Remote internship/junior role explicitly in AI automation, agentic AI, or AI/ML engineering. Entry-level friendly.\n- 7-8: Strong match. AI/ML related intern or junior role. Remote. May require 1-2 minor skills the candidate could quickly learn.\n- 5-6: Moderate match. Tech internship with AI/ML component, or AI-adjacent role (data science, NLP, computer vision, prompt engineering). Worth applying.\n- 4-5: Possible match. Title mentions AI/ML but limited info available. Give benefit of the doubt — if the title sounds relevant, score at least 4.\n- 3: Weak match. Generic tech role with only tangential AI mention.\n- 1-2: Poor match. Unrelated field, senior role requiring 3+ years, or not remote.\n\nIMPORTANT SCORING RULES:\n- If the job description is empty or very short, score based on the TITLE and COMPANY alone. Do NOT penalize jobs for missing descriptions — many LinkedIn listings have minimal info.\n- If the title contains words like 'AI', 'ML', 'machine learning', 'automation', 'data science', 'NLP', or 'intern', give it at least a 4.\n- If the title says 'intern' or 'internship' AND mentions AI/ML, give it at least a 5.\n- 'Remote' in location or job listing is a positive signal. Do not assume non-remote unless explicitly stated as on-site only.\n- When in doubt, score HIGHER rather than lower — the candidate would rather see a marginal match than miss a real opportunity.\n\nAUTOMATIC DISQUALIFIERS (score 1-2):\n- Requires 3+ years of professional experience explicitly stated\n- Explicitly on-site only with relocation required\n- Completely unrelated to AI/ML/automation/software/tech\n\nEVALUATE THIS JOB:\nTitle: {{ $json.title }}\nCompany: {{ $json.company }}\nLocation: {{ $json.location }}\nExperience Level: {{ $json.seniority }}\nEmployment Type: {{ $json.employment_type }}\nSalary: {{ $json.salary }}\nSkills Required: {{ $json.skills }}\nDescription: {{ $json.description_snippet }}\n\nRespond with valid JSON matching the required schema.",
+          "hasOutputParser": true,
+          "options": {
+            "systemMessage": "You are an expert job market analyst helping a fresh graduate find AI internships. Always respond with valid JSON matching the required schema. Be GENEROUS with scoring — this candidate needs opportunities and would rather review a marginal match than miss a real one. When descriptions are missing, judge by title alone and give benefit of the doubt."
+          }
+        },
+        "id": "ai-job-scorer",
+        "name": "AI Job Scorer",
+        "type": "@n8n/n8n-nodes-langchain.agent",
+        "typeVersion": 3.1,
+        "position": [
+          1968,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "model": {
+            "__rl": true,
+            "mode": "id",
+            "value": "gpt-4o-mini"
+          },
+          "builtInTools": {},
+          "options": {
+            "temperature": 0.1
+          }
+        },
+        "id": "openai-chat-model",
+        "name": "OpenAI Chat Model",
+        "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+        "typeVersion": 1.3,
+        "position": [
+          1904,
+          528
+        ],
+        "credentials": {
+          "openAiApi": {
+            "id": "rN98UtIw55sYtoDI",
+            "name": "OpenAi account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsonSchemaExample": "{\n  \"score\": 8,\n  \"categories\": [\"ai-automation\", \"agentic-ai\"],\n  \"reason\": \"Strong match for AI automation internship with remote work\",\n  \"remote_confidence\": \"high\",\n  \"missing_skills\": \"none\"\n}"
+        },
+        "id": "output-parser",
+        "name": "Structured Output Parser",
+        "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+        "typeVersion": 1.3,
+        "position": [
+          2128,
+          528
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForEachItem",
+          "jsCode": "const item = $input.item.json;\n\nconst output = item.output || item.text || item.message || '';\nlet parsed = { score: 0, categories: [], reason: 'Failed to parse', remote_confidence: 'unknown', missing_skills: 'N/A' };\n\ntry {\n  if (typeof output === 'object' && output !== null && output.score !== undefined) {\n    parsed = output;\n  } else if (typeof output === 'string') {\n    const jsonMatch = output.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);\n  }\n} catch (e) {\n  // keep defaults\n}\n\nlet prevData = {};\ntry {\n  prevData = $('Has New Jobs?').item.json;\n} catch (e) {\n  prevData = {\n    job_id: item.job_id || '',\n    title: item.title || '',\n    company: item.company || '',\n    location: item.location || '',\n    url: item.url || '',\n    country: item.country || '',\n    search_query: item.search_query || '',\n    source: item.source || 'apify'\n  };\n}\n\nconst score = Number(parsed.score) || 0;\nconst categories = Array.isArray(parsed.categories) ? parsed.categories.join(', ') : (parsed.categories || '');\n\nreturn {\n  json: {\n    job_id: prevData.job_id,\n    title: prevData.title,\n    company: prevData.company,\n    location: prevData.location,\n    url: prevData.url,\n    country: prevData.country,\n    search_query: prevData.search_query,\n    source: prevData.source || 'apify',\n    salary: prevData.salary || 'Not listed',\n    skills: prevData.skills || '',\n    relevance_score: score,\n    categories: categories,\n    reason: parsed.reason || '',\n    remote_confidence: parsed.remote_confidence || '',\n    missing_skills: parsed.missing_skills || 'N/A',\n    found_at: new Date().toISOString(),\n    sent_to_telegram: score >= 6\n  }\n};"
+        },
+        "id": "parse-score",
+        "name": "Parse Score Result",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2192,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "version": 3,
+              "leftValue": "",
+              "caseSensitive": true,
+              "typeValidation": "loose"
+            },
+            "conditions": [
+              {
+                "id": "score-gte-6",
+                "operator": {
+                  "type": "number",
+                  "operation": "gte"
+                },
+                "leftValue": "={{ $json.relevance_score }}",
+                "rightValue": 6
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "score-check",
+        "name": "Score >= 6?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.3,
+        "position": [
+          2400,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "append",
+          "documentId": {
+            "__rl": true,
+            "mode": "url",
+            "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+          },
+          "sheetName": {
+            "__rl": true,
+            "mode": "name",
+            "value": "JobLog"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "matchingColumns": [
+              "job_id"
+            ]
+          },
+          "options": {}
+        },
+        "id": "log-scored-job",
+        "name": "Log Scored Job",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.7,
+        "position": [
+          2624,
+          208
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "RXV6EZBJgw1izlHG",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForEachItem",
+          "jsCode": "const j = $input.item.json;\n\nconst scoreEmoji =\n  j.relevance_score >= 9 ? '\\ud83d\\udd25' :\n  j.relevance_score >= 7 ? '\\ud83d\\udfe2' :\n  j.relevance_score >= 6 ? '\\ud83d\\udfe1' : '\\u26aa';\n\nconst msg = `${scoreEmoji} *Score: ${j.relevance_score}/10*\\n\\n` +\n  `*\\ud83d\\udcbc ${j.title}*\\n` +\n  `\\ud83c\\udfe2 ${j.company}\\n` +\n  `\\ud83d\\udccd ${j.location || j.country}\\n` +\n  `\\ud83d\\udcb0 ${j.salary || 'Not listed'}\\n` +\n  `\\ud83d\\udee0 _${j.skills || 'Not specified'}_\\n\\n` +\n  `\\ud83d\\udcdd *Why this matches:* ${j.reason}\\n` +\n  (j.missing_skills && j.missing_skills !== 'none' && j.missing_skills !== 'N/A'\n    ? `\\u26a0\\ufe0f *Skills to learn:* ${j.missing_skills}\\n` : '') +\n  `\\n\\ud83d\\udd17 [Apply Now](${j.url})\\n\\n` +\n  `\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501\\u2501`;\n\nreturn { json: { ...j, telegram_message: msg } };"
+        },
+        "id": "format-telegram",
+        "name": "Format Telegram Message",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2848,
+          208
+        ]
+      },
+      {
+        "parameters": {
+          "chatId": "7692767117",
+          "text": "={{ $json.telegram_message }}",
+          "additionalFields": {
+            "appendAttribution": false,
+            "parse_mode": "Markdown"
+          }
+        },
+        "id": "send-telegram",
+        "name": "Send Telegram Alert",
+        "type": "n8n-nodes-base.telegram",
+        "typeVersion": 1.2,
+        "position": [
+          3072,
+          208
+        ],
+        "webhookId": "414a152e-7cb1-4493-ad5e-ee4a01a9b369",
+        "credentials": {
+          "telegramApi": {
+            "id": "HiEh7kHhEzeeuk91",
+            "name": "Telegram account"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.apify.com/v2/acts/cryptosignals~linkedin-jobs-scraper/runs?waitForFinish=120",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpQueryAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ searchUrl: $json.searchUrl, maxItems: 25 }) }}",
+          "options": {
+            "batching": {
+              "batch": {
+                "batchSize": 1,
+                "batchInterval": 30000
+              }
+            },
+            "response": {
+              "response": {
+                "responseFormat": "json"
+              }
+            },
+            "timeout": 180000
+          },
+          "body": "={{ JSON.stringify({ searchUrl: $json.searchUrl, maxItems: 25, location: $json.location, proxy: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] } }) }}"
+        },
+        "id": "apify-scraper",
+        "name": "Run Apify LinkedIn Scraper",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.4,
+        "position": [
+          640,
+          304
+        ],
+        "retryOnFail": true,
+        "maxTries": 2,
+        "waitBetweenTries": 10000,
+        "credentials": {
+          "httpQueryAuth": {
+            "id": "hQ6ijGJK2D480dJN",
+            "name": "Query Auth account"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "url": "=https://api.apify.com/v2/datasets/{{ $json.data.defaultDatasetId }}/items?format=json",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpQueryAuth",
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "json"
+              }
+            },
+            "timeout": 30000
+          }
+        },
+        "id": "fetch-dataset",
+        "name": "Fetch Dataset Items",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.4,
+        "position": [
+          864,
+          304
+        ],
+        "credentials": {
+          "httpQueryAuth": {
+            "id": "hQ6ijGJK2D480dJN",
+            "name": "Query Auth account"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "minutes",
+                "minutesInterval": 12
+              }
+            ]
+          }
+        },
+        "id": "schedule-trigger",
+        "name": "Schedule Every 20min",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.3,
+        "position": [
+          208,
+          304
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "append",
+          "documentId": {
+            "__rl": true,
+            "mode": "url",
+            "value": "https://docs.google.com/spreadsheets/d/1ivwzpS8pPq9qwU9LkcV1mE2WoCyznVjK8-bflHSAaeA/edit"
+          },
+          "sheetName": {
+            "__rl": true,
+            "mode": "name",
+            "value": "JobLog"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "matchingColumns": [
+              "job_id"
+            ]
+          },
+          "options": {}
+        },
+        "id": "log-rejected-dedup",
+        "name": "Log Rejected to Dedup",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.7,
+        "position": [
+          2400,
+          480
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "RXV6EZBJgw1izlHG",
+            "name": "Google Sheets account"
+          }
+        },
+        "onError": "continueRegularOutput"
+      }
+    ],
+    "connections": {
+      "Flatten and Normalize Jobs": {
+        "main": [
+          [
+            {
+              "node": "Read Dedup Sheet",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read Dedup Sheet": {
+        "main": [
+          [
+            {
+              "node": "Filter New Jobs",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Filter New Jobs": {
+        "main": [
+          [
+            {
+              "node": "Has New Jobs?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Has New Jobs?": {
+        "main": [
+          [
+            {
+              "node": "AI Job Scorer",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI Job Scorer": {
+        "main": [
+          [
+            {
+              "node": "Parse Score Result",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse Score Result": {
+        "main": [
+          [
+            {
+              "node": "Score >= 6?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Score >= 6?": {
+        "main": [
+          [
+            {
+              "node": "Log Scored Job",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Log Rejected to Dedup",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Scored Job": {
+        "main": [
+          [
+            {
+              "node": "Format Telegram Message",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "OpenAI Chat Model": {
+        "ai_languageModel": [
+          [
+            {
+              "node": "AI Job Scorer",
+              "type": "ai_languageModel",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Structured Output Parser": {
+        "ai_outputParser": [
+          [
+            {
+              "node": "AI Job Scorer",
+              "type": "ai_outputParser",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Format Telegram Message": {
+        "main": [
+          [
+            {
+              "node": "Send Telegram Alert",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Generate Search Combos": {
+        "main": [
+          [
+            {
+              "node": "Run Apify LinkedIn Scraper",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Run Apify LinkedIn Scraper": {
+        "main": [
+          [
+            {
+              "node": "Fetch Dataset Items",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Fetch Dataset Items": {
+        "main": [
+          [
+            {
+              "node": "Flatten and Normalize Jobs",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Schedule Every 20min": {
+        "main": [
+          [
+            {
+              "node": "Generate Search Combos",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "authors": "Hustle Daniel",
+    "name": null,
+    "description": null,
+    "autosaved": false,
+    "workflowPublishHistory": [
+      {
+        "createdAt": "2026-04-01T21:23:52.573Z",
+        "id": 57,
+        "workflowId": "OLquh7S7nAX8Pwm3",
+        "versionId": "f5fa4978-707f-4637-b7fa-78aded989b4c",
+        "event": "activated",
+        "userId": "9b546d60-b2a0-4180-b994-b963c2e89fd8"
+      },
+      {
+        "createdAt": "2026-04-01T21:23:52.501Z",
+        "id": 56,
+        "workflowId": "OLquh7S7nAX8Pwm3",
+        "versionId": "f5fa4978-707f-4637-b7fa-78aded989b4c",
+        "event": "deactivated",
+        "userId": "9b546d60-b2a0-4180-b994-b963c2e89fd8"
+      }
+    ]
+  }
+}
