@@ -2,6 +2,14 @@
 
 An automated n8n workflow that scrapes LinkedIn for remote AI/ML/automation internships across 6 countries every 12 minutes, deduplicates results, scores them with AI, and sends qualifying jobs to Telegram.
 
+## Workflow
+
+![n8n Workflow](images/workflow.png)
+
+## Telegram Alert Example
+
+![Telegram Alert](images/telegram-alert.jpg)
+
 ## Architecture
 
 ```
